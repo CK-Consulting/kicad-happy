@@ -56,6 +56,11 @@ def test_point_inside_the_triangle_is_reported_for_part_and_via():
     assert [(f["via_x"], f["via_y"]) for f in found if "via_x" in f] == [(1.0, 1.0)]
 
 
+def test_point_on_any_edge_of_the_outline_is_inside():
+    for point in [(2.0, 2.0), (0.0, 2.0), (2.0, 0.0), (4.0, 0.0)]:
+        assert len(_violations([point])) == 2, point
+
+
 def test_keepout_without_an_outline_falls_back_to_its_box():
     assert len(_violations([(3.0, 3.0)], polygon=None)) == 2
 

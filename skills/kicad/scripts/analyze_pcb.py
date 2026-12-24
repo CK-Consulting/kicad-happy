@@ -6026,7 +6026,13 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
         def inside(px, py, _o=outline, _b=(kx1, ky1, kx2, ky2)):
             if not (_b[0] <= px <= _b[2] and _b[1] <= py <= _b[3]):
                 return False
-            return len(_o) < 3 or _point_in_polygon(px, py, _o)
+            if len(_o) < 3 or _point_in_polygon(px, py, _o):
+                return True
+            # On the outline counts as inside, as it did against the box: the
+            # ray-casting test puts a point on some edges in and on others out.
+            return any(
+                _dist_point_to_segment(px, py, *_o[i - 1], *_o[i]) <= 1e-6
+                for i in range(len(_o)))
 
         restrictions = kz.get("restrictions", {})
         kz_name = kz.get("name", "unnamed")
