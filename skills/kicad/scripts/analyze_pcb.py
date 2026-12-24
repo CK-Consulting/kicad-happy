@@ -833,11 +833,16 @@ def extract_footprints(root: list) -> list[dict]:
 
         # Extract courtyard bounding box (absolute coordinates)
         crtyd_pts: list[tuple[float, float]] = []
+        crtyd_curved = False
         for gtype in ("fp_line", "fp_rect", "fp_circle", "fp_poly", "fp_arc"):
             for item in find_all(fp, gtype):
                 item_layer = get_value(item, "layer")
                 if not item_layer or "CrtYd" not in item_layer:
                     continue
+                if gtype in ("fp_arc", "fp_circle"):
+                    # Only an arc's ends and midpoint are read, so the hull
+                    # of a curved courtyard would cut through it.
+                    crtyd_curved = True
                 # fp_poly: extract all vertex coordinates
                 if gtype == "fp_poly":
                     pts = find_first(item, "pts")
@@ -925,10 +930,12 @@ def extract_footprints(root: list) -> list[dict]:
                 "min_x": round(min(cxs), 3), "min_y": round(min(cys), 3),
                 "max_x": round(max(cxs), 3), "max_y": round(max(cys), 3),
             }
-            if abs(angle) % 90 > 1e-6:
+            if abs(angle) % 90 > 1e-6 and not crtyd_curved:
                 # A turned part's box reaches well past it (a 7.5 x 13 mm
                 # module at 59 degrees has a 15 x 13 mm box). Keep the shape
                 # so the overlap check can judge the part, not its bounds.
+                # A courtyard with curved edges stays with its box, which
+                # can only report too much, never miss an overlap.
                 hull = _convex_hull(crtyd_pts)
                 if len(hull) >= 3:
                     fp_entry["courtyard"]["outline"] = [[round(px, 3), round(py, 3)]

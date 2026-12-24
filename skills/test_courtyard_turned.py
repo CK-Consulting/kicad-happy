@@ -79,6 +79,24 @@ def test_parts_at_right_angles_are_judged_as_before():
     assert found == []
 
 
+def test_a_curved_courtyard_keeps_its_box():
+    """Only an arc's ends and midpoint are read: a hull of those would cut
+    through a round courtyard and miss a part inside it (Codex, PR #6)."""
+    board = BOARD.replace(
+        '(fp_rect (start -4 -6) (end 4 6) (layer "F.CrtYd")',
+        '(fp_arc (start -5 0) (mid 0 -5) (end 5 0) (layer "F.CrtYd") (stroke (width 0.05) (type default)))\n'
+        '    (fp_arc (start 5 0) (mid 0 5) (end -5 0) (layer "F.CrtYd")')
+    assert board != BOARD
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "b.kicad_pcb"
+        f.write_text(board % {"angle": 30, "cx": 34.098, "cy": 31.098})
+        result = analyze_pcb(str(f))
+    fps = {fp["reference"]: fp for fp in result["footprints"]}
+    assert "outline" not in fps["U1"]["courtyard"]
+    found = analyze_placement(result["footprints"], {}).get("courtyard_overlaps", [])
+    assert len(found) == 1
+
+
 def test_shared_area_of_two_convex_shapes():
     square = [(0, 0), (2, 0), (2, 2), (0, 2)]
     assert abs(_convex_overlap_area(square, [(1, 1), (3, 1), (3, 3), (1, 3)]) - 1.0) < 1e-9
