@@ -1077,6 +1077,7 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
         outline_area = 0.0
         outline_point_count = 0
         outline_bbox = None
+        outline_coords = []
         polygon = find_first(zone, "polygon")
         if polygon:
             pts = find_first(polygon, "pts")
@@ -1155,6 +1156,11 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
         if keepout_restrictions:
             zone_info["is_keepout"] = True
             zone_info["keepout"] = keepout_restrictions
+            # KO-001 tests points against the outline itself: a triangular
+            # keepout fills half its bounding box.
+            if len(outline_coords) >= 3:
+                zone_info["outline_polygon"] = [
+                    [round(x, 3), round(y, 3)] for x, y in outline_coords]
         if priority is not None:
             zone_info["priority"] = int(priority)
         if zone_name:
@@ -1198,6 +1204,7 @@ def _extract_keepout_zones(zones: list[dict],
             'layers': z.get('layers', []),
             'restrictions': z.get('keepout', {}),
             'bounding_box': bbox,
+            'polygon': z.get('outline_polygon'),
             'area_mm2': z.get('outline_area_mm2', 0),
             # Net the keepout is associated with — items on this net are
             # ALLOWED inside the keepout (KiCad rule-area semantic). 0 / ""
@@ -5995,7 +6002,13 @@ def analyze_board_edge_via_clearance(vias: dict, board_outline: dict) -> list[di
 
 def analyze_keepout_violations(footprints: list[dict], vias: dict,
                                 keepout_zones: list[dict]) -> list[dict]:
-    """KO-001: Check for components or vias inside keepout zones (bbox check)."""
+    """KO-001: Check for components or vias inside keepout zones.
+
+    A point is tested against the keepout's outline where the keepout carries
+    one, and against its bounding box otherwise. The box alone reported parts
+    and vias beside the slanted side of a triangular corner keepout as inside
+    it: the triangle is half its box.
+    """
     findings: list[dict] = []
     if not keepout_zones:
         return findings
@@ -6007,6 +6020,14 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
         if not bbox or len(bbox) < 4:
             continue
         kx1, ky1, kx2, ky2 = bbox[0], bbox[1], bbox[2], bbox[3]
+        outline = [(p[0], p[1]) for p in (kz.get("polygon") or [])]
+        how = "outline check" if len(outline) >= 3 else "bbox check"
+
+        def inside(px, py, _o=outline, _b=(kx1, ky1, kx2, ky2)):
+            if not (_b[0] <= px <= _b[2] and _b[1] <= py <= _b[3]):
+                return False
+            return len(_o) < 3 or _point_in_polygon(px, py, _o)
+
         restrictions = kz.get("restrictions", {})
         kz_name = kz.get("name", "unnamed")
         kz_layers = kz.get("layers", [])
@@ -6026,7 +6047,7 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                 fp_layer = fp.get("layer", "")
                 if not any(l in kz_layers or l == "*" or "*.Cu" in kz_layers for l in [fp_layer]):
                     continue
-                if kx1 <= fx <= kx2 and ky1 <= fy <= ky2:
+                if inside(fx, fy):
                     # Net exclusion: if any pad of this footprint is on the
                     # keepout's allowed net, the footprint is permitted here.
                     if kz_allowed_net_name:
@@ -6053,7 +6074,7 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                         "confidence": "heuristic",
                         "evidence_source": "topology",
                         "summary": f"Keepout violation: {ref} inside keepout zone{' ' + kz_name if kz_name != 'unnamed' else ''}",
-                        "description": f"Component {ref} center is inside keepout zone {kz_name} (bbox check).",
+                        "description": f"Component {ref} center is inside keepout zone {kz_name} ({how}).",
                         "components": [ref],
                         "nets": [],
                         "pins": [],
@@ -6068,7 +6089,7 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                 vy = via.get("y")
                 if vx is None or vy is None:
                     continue
-                if kx1 <= vx <= kx2 and ky1 <= vy <= ky2:
+                if inside(vx, vy):
                     # Net exclusion: a via on the keepout's allowed net is
                     # permitted (e.g., an antenna trace's tuning via inside
                     # the antenna keepout).
@@ -6088,7 +6109,7 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                         "confidence": "heuristic",
                         "evidence_source": "topology",
                         "summary": f"Keepout violation: via at ({round(vx, 1)}, {round(vy, 1)}) inside keepout{' ' + kz_name if kz_name != 'unnamed' else ''}",
-                        "description": f"Via at ({round(vx, 2)}, {round(vy, 2)}) is inside keepout zone {kz_name} (bbox check).",
+                        "description": f"Via at ({round(vx, 2)}, {round(vy, 2)}) is inside keepout zone {kz_name} ({how}).",
                         "components": [],
                         "nets": [],
                         "pins": [],
