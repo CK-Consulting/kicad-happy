@@ -192,6 +192,65 @@ class ZoneFills:
                 if z.get("net_name")]
 
 
+def _convex_hull(points):
+    """Convex hull of ``points`` (Andrew's monotone chain), in order round it."""
+    pts = sorted(set((float(x), float(y)) for x, y in points))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def _convex_overlap_area(a, b):
+    """Area two convex polygons share: ``a`` clipped by each edge of ``b``
+    (Sutherland-Hodgman), then the shoelace formula."""
+    def area2(poly):
+        return sum(poly[i][0] * poly[(i + 1) % len(poly)][1]
+                   - poly[(i + 1) % len(poly)][0] * poly[i][1] for i in range(len(poly)))
+
+    a = [tuple(p) for p in a]
+    b = [tuple(p) for p in b]
+    if area2(b) < 0:
+        b.reverse()
+    out = a
+    for i in range(len(b)):
+        if not out:
+            return 0.0
+        (x1, y1), (x2, y2) = b[i], b[(i + 1) % len(b)]
+        side = lambda p: (x2 - x1) * (p[1] - y1) - (y2 - y1) * (p[0] - x1)
+        clipped = []
+        for j in range(len(out)):
+            p, q = out[j], out[(j + 1) % len(out)]
+            sp, sq = side(p), side(q)
+            if sp >= 0:
+                clipped.append(p)
+            if (sp > 0 and sq < 0) or (sp < 0 and sq > 0):
+                f = sp / (sp - sq)
+                clipped.append((p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])))
+        out = clipped
+    return abs(area2(out)) / 2 if len(out) >= 3 else 0.0
+
+
+def _courtyard_shape(cy):
+    """A courtyard as a polygon: its outline when it has one, else its box."""
+    if cy.get("outline"):
+        return cy["outline"]
+    return [(cy["min_x"], cy["min_y"]), (cy["max_x"], cy["min_y"]),
+            (cy["max_x"], cy["max_y"]), (cy["min_x"], cy["max_y"])]
+
+
 def _dist_point_to_segment(px, py, x1, y1, x2, y2):
     """Distance from point (px, py) to line segment (x1,y1)-(x2,y2)."""
     # EQ-098: d = min(||P - (A + t(B-A))||) with t clamped to [0,1]
@@ -793,17 +852,23 @@ def extract_footprints(root: list) -> list[dict]:
                                     lx, ly = rx, ry
                                 crtyd_pts.append((x + lx, y + ly))
                     continue
-                for key in ("start", "end", "center", "mid"):
-                    node = find_first(item, key)
-                    if node and len(node) >= 3:
-                        lx, ly = float(node[1]), float(node[2])
-                        # Transform to absolute coordinates
-                        if angle != 0:
-                            rad = math.radians(-angle)
-                            rx = lx * math.cos(rad) - ly * math.sin(rad)
-                            ry = lx * math.sin(rad) + ly * math.cos(rad)
-                            lx, ly = rx, ry
-                        crtyd_pts.append((x + lx, y + ly))
+                corners = [(float(n[1]), float(n[2]))
+                           for n in (find_first(item, k) for k in ("start", "end", "center", "mid"))
+                           if n and len(n) >= 3]
+                if gtype == "fp_rect" and len(corners) == 2:
+                    # A rectangle is given by two opposite corners. Turned to
+                    # an angle that is not a multiple of 90 degrees those two
+                    # no longer bound it: the other two are needed as well.
+                    (sx, sy), (ex, ey) = corners
+                    corners += [(ex, sy), (sx, ey)]
+                for lx, ly in corners:
+                    # Transform to absolute coordinates
+                    if angle != 0:
+                        rad = math.radians(-angle)
+                        rx = lx * math.cos(rad) - ly * math.sin(rad)
+                        ry = lx * math.sin(rad) + ly * math.cos(rad)
+                        lx, ly = rx, ry
+                    crtyd_pts.append((x + lx, y + ly))
 
         fp_entry: dict = {
             "library": fp_lib,
@@ -860,6 +925,14 @@ def extract_footprints(root: list) -> list[dict]:
                 "min_x": round(min(cxs), 3), "min_y": round(min(cys), 3),
                 "max_x": round(max(cxs), 3), "max_y": round(max(cys), 3),
             }
+            if abs(angle) % 90 > 1e-6:
+                # A turned part's box reaches well past it (a 7.5 x 13 mm
+                # module at 59 degrees has a 15 x 13 mm box). Keep the shape
+                # so the overlap check can judge the part, not its bounds.
+                hull = _convex_hull(crtyd_pts)
+                if len(hull) >= 3:
+                    fp_entry["courtyard"]["outline"] = [[round(px, 3), round(py, 3)]
+                                                        for px, py in hull]
 
         footprints.append(fp_entry)
 
@@ -3527,6 +3600,12 @@ def analyze_placement(footprints: list[dict], outline: dict) -> dict:
                 ox = min(cy_a["max_x"], cy_b["max_x"]) - max(cy_a["min_x"], cy_b["min_x"])
                 oy = min(cy_a["max_y"], cy_b["max_y"]) - max(cy_a["min_y"], cy_b["min_y"])
                 overlap_mm2 = round(ox * oy, 3)
+                if cy_a.get("outline") or cy_b.get("outline"):
+                    # One of them is turned: its box is only its bounds.
+                    shared = _convex_overlap_area(_courtyard_shape(cy_a), _courtyard_shape(cy_b))
+                    if shared < 1e-6:
+                        continue
+                    overlap_mm2 = round(shared, 3)
                 is_rf_overlap = _is_rf_module(fp_a) or _is_rf_module(fp_b)
                 # RF module courtyards deliberately encode the antenna RF
                 # keepout (e.g., ESP32-S3-WROOM-1 extends ~7mm past the body
