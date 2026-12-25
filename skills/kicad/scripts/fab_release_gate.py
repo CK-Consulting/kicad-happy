@@ -123,7 +123,15 @@ def check_dfm(pcb: Dict) -> List[Dict]:
                        "actual_mm": v.get("actual_mm"),
                        "limit_mm": v.get("advanced_limit_mm")}
                       for v in violations[:5]]
-        return [_check("dfm", "fab_capability", "fail",
+        # "challenging" is a question for the fab, not a defect: the tiers are
+        # one house's price bands, and a figure below the advanced band (a
+        # 0.075mm annular ring, say) is one many fabs build, some at a
+        # surcharge. This check's own message says to verify, and the tier is
+        # documented as "may require manual review or alternative fab", so it
+        # warns: the gate passes with the question attached, and --strict
+        # still turns it into a failure for anyone who wants the hard stop.
+        status = "fail" if tier == "extreme" else "warn"
+        return [_check("dfm", "fab_capability", status,
                         f"Design requires {tier} process — verify fab house capability",
                         {"dfm_tier": tier, "violations": v_summary})]
     else:
