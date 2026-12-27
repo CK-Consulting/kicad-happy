@@ -109,6 +109,40 @@ def _via_copper_layers(layers: list[str], copper_layers: list[str]) -> list[str]
     return [l for l in copper_layers if lo <= _stack_order(l) <= hi]
 
 
+def _pad_copper_distance(px: float, py: float, pad: dict) -> float:
+    """Distance from a point to copper the pad is known to have; 0 on it.
+
+    The pad's size is turned by its angle the way KiCad turns it: the width
+    runs along (cos a, -sin a) in board coordinates, y down (checked against
+    pcbnew's own hit test). A ``rect`` is its rectangle. A ``roundrect`` does
+    not carry its corner radius here, so it is taken at the roundest it can
+    be, which is the ``oval`` of the same size: its corners are not assumed
+    to be copper. Any other shape (``custom``, ``trapezoid``) is taken as the
+    circle that fits its short side. Erring small leaves a via and a pad
+    apart that touch; erring large would join two that do not, and hide a
+    real gap.
+    """
+    w = pad.get('pad_w', 0.0) or 0.0
+    h = pad.get('pad_h', 0.0) or 0.0
+    dx, dy = px - pad['x'], py - pad['y']
+    short = min(w, h)
+    if short <= 0:
+        return math.hypot(dx, dy)
+    shape = pad.get('pad_shape', '')
+    if shape not in ('rect', 'roundrect', 'oval', 'circle'):
+        return max(0.0, math.hypot(dx, dy) - short / 2.0)
+    a = math.radians(pad.get('pad_angle', 0.0) or 0.0)
+    along_w = dx * math.cos(a) - dy * math.sin(a)
+    along_h = dx * math.sin(a) + dy * math.cos(a)
+    if shape == 'rect':
+        return math.hypot(max(0.0, abs(along_w) - w / 2.0), max(0.0, abs(along_h) - h / 2.0))
+    # A stadium: a line down the middle of the long side, half the short
+    # side round it. A circle is the one whose line has no length.
+    along, across = (along_w, along_h) if w >= h else (along_h, along_w)
+    past_end = max(0.0, abs(along) - (max(w, h) - short) / 2.0)
+    return max(0.0, math.hypot(past_end, across) - short / 2.0)
+
+
 class UnionFind:
     """Weighted union-find with path compression."""
 
@@ -256,6 +290,10 @@ def build_connectivity_graph(
                     'layer': layer,
                     'copper_radius': copper_radius,
                     'kind': 'pad',
+                    'pad_w': width,
+                    'pad_h': height,
+                    'pad_angle': pad.get('angle', 0.0) or 0.0,
+                    'pad_shape': pad.get('shape', ''),
                 })
 
     for i, via in enumerate(via_list):
@@ -472,6 +510,43 @@ def build_connectivity_graph(
                         uf.union(node['key'], nearby)
                 elif rank == 0:
                     uf.union(node['key'], nearby)
+
+        # Phase 2b: A via in a pad. Phase 2 joins a pad or a via to a track
+        # that ends on it, and nothing joined a via to the pad it sits in. A
+        # pad whose only way out is a via inside it, with the track on another
+        # layer (a BGA ball over an in-pad via, a decoupling cap with its via
+        # in the pad), was an island of its own: 21 nets in two to four pieces
+        # on a board KiCad reports with nothing unconnected. A via whose
+        # copper lies on the pad's copper, on a layer both are on, is the same
+        # piece of metal. Contact, not nearness: a via 0.05 mm clear of a pad
+        # stays apart. Pads are indexed by the cells they cover so that each
+        # via is tested against the pads round it, not the whole net.
+        PAD_CELL = 1.0
+        pad_cells: dict[tuple[str, int, int], list[dict]] = {}
+        for node in nodes:
+            if node.get('kind') != 'pad':
+                continue
+            reach = math.hypot(node.get('pad_w', 0.0), node.get('pad_h', 0.0)) / 2.0
+            for cx in range(int(math.floor((node['x'] - reach) / PAD_CELL)),
+                            int(math.floor((node['x'] + reach) / PAD_CELL)) + 1):
+                for cy in range(int(math.floor((node['y'] - reach) / PAD_CELL)),
+                                int(math.floor((node['y'] + reach) / PAD_CELL)) + 1):
+                    pad_cells.setdefault((node['layer'], cx, cy), []).append(node)
+        for node in nodes:
+            if node.get('kind') != 'via':
+                continue
+            radius = node.get('copper_radius', 0.0)
+            tried: set[str] = set()
+            for cx in range(int(math.floor((node['x'] - radius) / PAD_CELL)),
+                            int(math.floor((node['x'] + radius) / PAD_CELL)) + 1):
+                for cy in range(int(math.floor((node['y'] - radius) / PAD_CELL)),
+                                int(math.floor((node['y'] + radius) / PAD_CELL)) + 1):
+                    for pad in pad_cells.get((node['layer'], cx, cy), ()):
+                        if pad['key'] in tried:
+                            continue
+                        tried.add(pad['key'])
+                        if _pad_copper_distance(node['x'], node['y'], pad) < max(radius, 1e-9):
+                            uf.union(node['key'], pad['key'])
 
         # Phase 3: Zone fills — only probe pads and vias (track endpoints
         # are already connected via Phase 1).
