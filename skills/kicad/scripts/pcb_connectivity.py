@@ -114,33 +114,48 @@ def _pad_copper_distance(px: float, py: float, pad: dict) -> float:
 
     The pad's size is turned by its angle the way KiCad turns it: the width
     runs along (cos a, -sin a) in board coordinates, y down (checked against
-    pcbnew's own hit test). A ``rect`` is its rectangle. A ``roundrect`` does
-    not carry its corner radius here, so it is taken at the roundest it can
-    be, which is the ``oval`` of the same size: its corners are not assumed
-    to be copper. Any other shape (``custom``, ``trapezoid``) is taken as the
-    circle that fits its short side. Erring small leaves a via and a pad
-    apart that touch; erring large would join two that do not, and hide a
-    real gap.
+    pcbnew's own hit test). What the pad record does not carry is taken at
+    its smallest, so that what is counted as copper is never more than the
+    pad has. Erring small leaves a via and a pad apart that touch; erring
+    large would join two that do not, and hide a real gap.
+
+    - ``rect``, ``circle`` and ``oval`` are exactly their size.
+    - ``roundrect`` carries neither its corner radius nor its chamfers, and
+      KiCad writes a chamfered pad as a roundrect too. Each corner is taken
+      as cut off as far as either can go, half the short side along both
+      edges, which leaves a hexagon (a diamond, for a square pad).
+    - ``custom`` gives the size of its anchor, a rectangle or a circle, and
+      the circle on the short side is inside either.
+    - ``trapezoid`` does not carry its taper, and a circle on its short side
+      can reach past the narrow end (Codex, PR #8). It, and any shape not
+      known here, is known only at its centre.
     """
     w = pad.get('pad_w', 0.0) or 0.0
     h = pad.get('pad_h', 0.0) or 0.0
     dx, dy = px - pad['x'], py - pad['y']
     short = min(w, h)
-    if short <= 0:
-        return math.hypot(dx, dy)
     shape = pad.get('pad_shape', '')
-    if shape not in ('rect', 'roundrect', 'oval', 'circle'):
+    if short <= 0 or shape not in ('rect', 'roundrect', 'oval', 'circle', 'custom'):
+        return math.hypot(dx, dy)
+    if shape == 'custom':
         return max(0.0, math.hypot(dx, dy) - short / 2.0)
     a = math.radians(pad.get('pad_angle', 0.0) or 0.0)
     along_w = dx * math.cos(a) - dy * math.sin(a)
     along_h = dx * math.sin(a) + dy * math.cos(a)
     if shape == 'rect':
         return math.hypot(max(0.0, abs(along_w) - w / 2.0), max(0.0, abs(along_h) - h / 2.0))
-    # A stadium: a line down the middle of the long side, half the short
-    # side round it. A circle is the one whose line has no length.
-    along, across = (along_w, along_h) if w >= h else (along_h, along_w)
-    past_end = max(0.0, abs(along) - (max(w, h) - short) / 2.0)
-    return max(0.0, math.hypot(past_end, across) - short / 2.0)
+    # The rest are a line down the middle of the long side with half the
+    # short side round it. A circle is the one whose line has no length.
+    along, across = (abs(along_w), abs(along_h)) if w >= h else (abs(along_h), abs(along_w))
+    line, half = (max(w, h) - short) / 2.0, short / 2.0
+    if shape == 'roundrect':
+        # One quarter of the hexagon, by its symmetry: the long side out to
+        # the end of the line, then the cut corner down to the tip.
+        if across <= half and along + across <= line + half:
+            return 0.0
+        return min(_dist_point_to_segment(along, across, 0.0, half, line, half),
+                   _dist_point_to_segment(along, across, line, half, line + half, 0.0))
+    return max(0.0, math.hypot(max(0.0, along - line), across) - half)
 
 
 class UnionFind:

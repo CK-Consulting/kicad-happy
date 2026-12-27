@@ -106,13 +106,44 @@ def test_a_via_that_overlaps_the_pads_edge_touches_it():
 
 def test_a_rounded_pads_corner_is_not_assumed_to_be_copper():
     """A roundrect's corner radius is not carried with the pad, so its corner
-    is taken at the roundest it can be. A via in the very corner of the
+    is taken as cut off as far as it can be. A via in the very corner of the
     rectangle is on a rect pad and is not known to be on a roundrect."""
     for shape, want in (("rect", 1), ("roundrect", 2)):
         pads = [_pad("R1", 10, 10, w=2.0, h=2.0, shape=shape), _pad("R2", 20, 10)]
         vias = [_via(10.95, 10.95, size=0.1), _via(20, 10)]
         islands, graph = _islands(pads, vias, [_seg(10.95, 10.95, 20, 10)])
         assert islands == want, (shape, graph)
+
+
+def test_a_roundrects_corner_may_be_cut_as_well_as_rounded():
+    """KiCad writes a chamfered pad as a roundrect too, and a chamfer takes
+    more of the corner than the roundest rounding does. A via near the end
+    of a 1.75 x 0.6 pad, 0.18 mm off its middle, is inside the oval of that
+    size and outside the same pad chamfered as far as it goes; its copper
+    stops 0.01 mm short. The same via on the pad's middle line is on both."""
+    for across, want in ((0.18, 2), (0.0, 1)):
+        pads = [_pad("U1", 10, 10, w=1.75, h=0.6, shape="roundrect"), _pad("R2", 20, 10)]
+        vias = [_via(10.78, 10 + across, size=0.1), _via(20, 10)]
+        islands, graph = _islands(pads, vias, [_seg(10.78, 10 + across, 20, 10)])
+        assert islands == want, (across, graph)
+
+
+def test_a_trapezoid_is_known_only_at_its_centre():
+    """A trapezoid's taper is not carried with the pad, and a circle on its
+    short side can reach past its narrow end (Codex, PR #8). Only its centre
+    is known to be copper: a via over the centre is in the pad, and one
+    0.3 mm off it, inside the pad's nominal 1 x 1, is not known to be."""
+    for off, want in ((0.0, 1), (0.3, 2)):
+        pads = [_pad("U1", 10, 10, w=1.0, h=1.0, shape="trapezoid"), _pad("R2", 20, 10)]
+        vias = [_via(10 + off, 10, size=0.4), _via(20, 10)]
+        islands, graph = _islands(pads, vias, [_seg(10 + off, 10, 20, 10)])
+        assert islands == want, (off, graph)
+    # A custom pad's size is its anchor's, a rectangle or a circle, and the
+    # circle on its short side is inside either.
+    pads = [_pad("U1", 10, 10, w=1.0, h=1.0, shape="custom"), _pad("R2", 20, 10)]
+    vias = [_via(10.3, 10, size=0.4), _via(20, 10)]
+    islands, graph = _islands(pads, vias, [_seg(10.3, 10, 20, 10)])
+    assert islands == 1, graph
 
 
 def test_a_via_that_does_not_reach_the_pads_layer_is_not_in_it():
