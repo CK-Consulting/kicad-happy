@@ -646,8 +646,21 @@ def check_plane_splits(schematic, pcb):
     segments = pcb.get('tracks', {}).get('segments', [])
     net_id_map = _build_net_id_map(pcb)
     rpc_flagged = _flagged_return_path_entries(pcb, threshold_pct=95.0)
+    # A plane is a zone. Every net named like a supply or a ground was taken
+    # for one, so a 3.3 V rail routed as tracks, on a board whose only zones
+    # were ground, was reported as a split plane. Whether such a net is all
+    # joined is a routing question (KiCad's unconnected count), not this
+    # rule's. An analysis that carries no zone list at all is judged as
+    # before: not known is not none.
+    zone_list = pcb.get('zones')
+    plane_nets = None
+    if isinstance(zone_list, list):
+        plane_nets = {z.get('net_name') for z in zone_list
+                      if isinstance(z, dict) and z.get('net_name') and not z.get('is_keepout')}
     for plane_net, graph in conn_graph.items():
         if not (_is_ground_net(plane_net) or _is_power_net(plane_net)):
+            continue
+        if plane_nets is not None and plane_net not in plane_nets:
             continue
         if graph.get('islands', 1) <= 1:
             continue
